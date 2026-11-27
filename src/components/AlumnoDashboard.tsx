@@ -217,6 +217,7 @@ export default function AlumnoDashboard({ user: propUser, onLogout: propLogout, 
       relatorImprove: existing?.relatorImprove || ''
     });
     setRatingSuccessMsg(null);
+    setSurveyError(null);
     if (existing) {
       setRatingComment(existing.comment || '');
       if (existing.answers && Object.keys(existing.answers).length > 0) {
@@ -229,11 +230,8 @@ export default function AlumnoDashboard({ user: propUser, onLogout: propLogout, 
         setSurveyAnswers(initialMap);
       }
     } else {
-      const initialMap: Record<number, number> = {};
-      cfgQuestions.forEach(q => {
-        initialMap[q.id] = 5;
-      });
-      setSurveyAnswers(initialMap);
+      // Sin notas preseleccionadas: cada ítem lo elige el estudiante
+      setSurveyAnswers({});
       setRatingComment('');
     }
   };
@@ -263,13 +261,26 @@ export default function AlumnoDashboard({ user: propUser, onLogout: propLogout, 
     }));
   };
 
-  // Submit Satisfaction Evaluation (12 preguntas)
+  const [surveyError, setSurveyError] = useState<string | null>(null);
+  const answeredCount = surveyCfg.questions.filter(q => surveyAnswers[q.id]).length;
+  const answeredAverage = answeredCount
+    ? surveyCfg.questions.reduce((acc, q) => acc + (surveyAnswers[q.id] || 0), 0) / answeredCount
+    : 0;
+
+  // Submit Satisfaction Evaluation
   const handleSubmitRating = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!evaluatingSession) return;
 
     const totalQuestions = surveyCfg.questions.length;
-    const sum = surveyCfg.questions.reduce((acc, q) => acc + (surveyAnswers[q.id] || 5), 0);
+    const unanswered = surveyCfg.questions.find(q => !surveyAnswers[q.id]);
+    if (unanswered) {
+      setSurveyError(`Falta responder ${totalQuestions - answeredCount} de ${totalQuestions} ítems.`);
+      document.getElementById(`survey-item-${unanswered.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+    setSurveyError(null);
+    const sum = surveyCfg.questions.reduce((acc, q) => acc + surveyAnswers[q.id], 0);
     const calculatedAvg = Math.round((sum / totalQuestions) * 10) / 10;
 
     setIsSubmittingRating(true);
@@ -277,7 +288,8 @@ export default function AlumnoDashboard({ user: propUser, onLogout: propLogout, 
       studentId: user.id,
       studentName: user.name,
       rating: calculatedAvg,
-      answers: surveyAnswers,
+      // Solo los ítems de esta encuesta (una respuesta antigua podía traer otros)
+      answers: Object.fromEntries(surveyCfg.questions.map(q => [q.id, surveyAnswers[q.id]])),
       comment: ratingComment.trim(),
       createdAt: new Date().toISOString(),
       surveyKind: surveyCfg.kind,
@@ -643,7 +655,7 @@ export default function AlumnoDashboard({ user: propUser, onLogout: propLogout, 
           user.email,
           user.name,
           `Cancelación de Reserva: ${targetSession.title}`,
-          `has liberado tu cupo en la tutoria "${targetSession.title}" del día ${targetSession.date}.`
+          `Has liberado tu cupo en "${targetSession.title}" del día ${targetSession.date}.`
         );
         setBookingFeedback(`Reserva cancelada: "${targetSession.title}" (${targetSession.date}). Tu cupo quedó liberado.`);
       }
@@ -872,11 +884,11 @@ export default function AlumnoDashboard({ user: propUser, onLogout: propLogout, 
 
             {/* Acciones Derecha (Bandeja, ThemeToggle, Perfil y Logout) */}
             <div id="alumno-header-actions-group" className="order-2 flex items-center gap-1.5 sm:gap-2 shrink-0 2xl:order-3">
-              {/* Escáner QR en tablet y escritorio (en celular es la burbuja flotante bajo el perfil) */}
+              {/* Escáner QR solo en equipos táctiles: tablet aquí, celular como burbuja flotante. En escritorio no aparece */}
               <button
                 type="button"
                 onClick={() => setIsQRScannerOpen(true)}
-                className="hidden md:flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-[#3a9ad9] hover:brightness-110 text-[#092c4c] text-xs font-extrabold transition-all cursor-pointer"
+                className="hidden md:pointer-coarse:flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-[#3a9ad9] hover:brightness-110 text-[#092c4c] text-xs font-extrabold transition-all cursor-pointer"
                 title="Escanear Código QR de Asistencia"
               >
                 <QrCode className="h-4 w-4" />
@@ -1066,7 +1078,7 @@ export default function AlumnoDashboard({ user: propUser, onLogout: propLogout, 
           onClick={() => setIsQRScannerOpen(true)}
           aria-label="Escanear QR de asistencia"
           title="Escanear Código QR de Asistencia"
-          className="md:hidden absolute right-4 top-full mt-3 w-12 h-12 rounded-full flex items-center justify-center bg-[#3a9ad9] text-white shadow-lg shadow-sky-500/40 border-[3px] border-white dark:border-slate-900 active:scale-90 transition-transform cursor-pointer"
+          className="hidden max-md:pointer-coarse:flex absolute right-4 top-full mt-3 w-12 h-12 rounded-full items-center justify-center bg-[#3a9ad9] text-white shadow-lg shadow-sky-500/40 border-[3px] border-white dark:border-slate-900 active:scale-90 transition-transform cursor-pointer"
         >
           <QrCode className="w-6 h-6" />
         </button>
@@ -1663,7 +1675,7 @@ export default function AlumnoDashboard({ user: propUser, onLogout: propLogout, 
                                   onClick={() => handleOpenEvaluationModal(s)}
                                   className="text-[10px] text-amber-700 dark:text-amber-400 hover:text-amber-900 underline font-bold cursor-pointer block"
                                 >
-                                  Modificar mi evaluación (12 preguntas)
+                                  Modificar mi evaluación ({getSurveyConfig(s).questions.length} preguntas)
                                 </button>
                               </div>
                             ) : (
@@ -1673,7 +1685,7 @@ export default function AlumnoDashboard({ user: propUser, onLogout: propLogout, 
                                 className="px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold rounded-xl shadow-xs hover:shadow-sm transition-all flex items-center gap-1.5 cursor-pointer"
                               >
                                 <Star className="w-3.5 h-3.5 fill-white" />
-                                <span>Responder Encuesta (12 Preguntas)</span>
+                                <span>Responder Encuesta ({getSurveyConfig(s).questions.length} preguntas)</span>
                               </button>
                             )}
                           </div>
@@ -2233,10 +2245,7 @@ export default function AlumnoDashboard({ user: propUser, onLogout: propLogout, 
                       <div className="flex items-center justify-center sm:justify-end gap-1">
                         <Star className="w-4 h-4 text-amber-500 fill-amber-500" />
                         <span className="text-xs sm:text-sm font-black text-amber-900 dark:text-amber-200">
-                          {(
-                            surveyCfg.questions.reduce((acc, q) => acc + (surveyAnswers[q.id] || 5), 0) /
-                            surveyCfg.questions.length
-                          ).toFixed(1)} / 5.0
+                          {answeredCount ? answeredAverage.toFixed(1) : '—'} / 5.0
                         </span>
                       </div>
                     </div>
@@ -2304,15 +2313,16 @@ export default function AlumnoDashboard({ user: propUser, onLogout: propLogout, 
                       )}
                     </div>
 
-                    {/* Listado Responsivo de las 12 Preguntas */}
+                    {/* Listado responsivo de preguntas */}
                     <div className="space-y-3">
                       {surveyCfg.questions.map((q) => {
-                        const currentVal = surveyAnswers[q.id] || 5;
+                        const currentVal = surveyAnswers[q.id];
                         const currentOption = surveyCfg.scale.find(o => o.score === currentVal);
 
                         return (
                           <div
                             key={q.id}
+                            id={`survey-item-${q.id}`}
                             className="bg-slate-50/90 dark:bg-slate-800/60 hover:bg-slate-50 dark:hover:bg-slate-800 border border-slate-200/80 dark:border-slate-700/80 rounded-2xl p-3 sm:p-4 space-y-2.5 transition-all"
                           >
                             <div className="space-y-1">
@@ -2332,6 +2342,7 @@ export default function AlumnoDashboard({ user: propUser, onLogout: propLogout, 
                                   <button
                                     key={opt.score}
                                     type="button"
+                                    aria-pressed={isSelected}
                                     onClick={() => handleSetAnswer(q.id, opt.score)}
                                     className={`py-2 px-1 rounded-xl text-xs font-bold transition-all text-center cursor-pointer border flex flex-col items-center justify-center gap-0.5 ${
                                       isSelected
@@ -2350,14 +2361,20 @@ export default function AlumnoDashboard({ user: propUser, onLogout: propLogout, 
 
                             {/* Detalle explicativo de la opción seleccionada */}
                             <div className="text-[10.5px] sm:text-[11px] text-slate-600 dark:text-slate-400 bg-white/70 dark:bg-slate-900/60 px-2.5 py-1 rounded-lg border border-slate-100 dark:border-slate-800 flex items-center gap-1.5 flex-wrap">
-                              <span className="font-semibold text-slate-500 dark:text-slate-400">Seleccionado:</span>
-                              <span className="font-extrabold text-[#092c4c] dark:text-sky-300">
-                                {currentOption?.label}
-                              </span>
-                              <span className="text-slate-400 dark:text-slate-500 hidden sm:inline">•</span>
-                              <span className="italic text-slate-600 dark:text-slate-300">
-                                "{currentOption?.description}"
-                              </span>
+                              {currentOption ? (
+                                <>
+                                  <span className="font-semibold text-slate-500 dark:text-slate-400">Seleccionado:</span>
+                                  <span className="font-extrabold text-[#092c4c] dark:text-sky-300">
+                                    {currentOption?.label}
+                                  </span>
+                                  <span className="text-slate-400 dark:text-slate-500 hidden sm:inline">•</span>
+                                  <span className="italic text-slate-600 dark:text-slate-300">
+                                    "{currentOption?.description}"
+                                  </span>
+                                </>
+                              ) : (
+                                <span className="font-semibold text-amber-700 dark:text-amber-300">Sin responder</span>
+                              )}
                             </div>
                           </div>
                         );
@@ -2369,7 +2386,7 @@ export default function AlumnoDashboard({ user: propUser, onLogout: propLogout, 
                       <div className="space-y-3 pt-1">
                         <div className="space-y-1.5">
                           <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                            Después del taller, ¿consideras que necesitas algún apoyo adicional?
+                            Después {surveyCfg.kind === 'tutoria' ? 'de la tutoría' : 'del taller'}, ¿consideras que necesitas algún apoyo adicional?
                           </label>
                           <select
                             required
@@ -2405,7 +2422,7 @@ export default function AlumnoDashboard({ user: propUser, onLogout: propLogout, 
                         rows={2}
                         value={ratingComment}
                         onChange={(e) => setRatingComment(e.target.value)}
-                        placeholder="Escribe observaciones sobre la tutoría o temas que te gustaría reforzar..."
+                        placeholder="Escribe tus observaciones o temas que te gustaría reforzar..."
                         className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl p-3 text-xs text-slate-800 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-900 focus:border-[#3a9ad9] focus:ring-2 focus:ring-[#3a9ad9]/20 outline-none transition-all placeholder:text-slate-400"
                       />
                     </div>
@@ -2414,6 +2431,12 @@ export default function AlumnoDashboard({ user: propUser, onLogout: propLogout, 
               </div>
 
               {/* Footer Fijo con Botones de Acción */}
+              {!ratingSuccessMsg && surveyError && answeredCount < surveyCfg.questions.length && (
+                <p role="alert" className="px-3.5 sm:px-5 py-2 text-xs font-bold text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/60 shrink-0">
+                  ⚠️ {surveyError}
+                </p>
+              )}
+
               {!ratingSuccessMsg && (
                 <div className="flex items-center justify-between gap-2.5 p-3.5 sm:p-5 bg-slate-50 dark:bg-slate-950/80 border-t border-slate-200 dark:border-slate-800 shrink-0">
                   <button

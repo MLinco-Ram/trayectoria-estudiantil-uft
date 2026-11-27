@@ -3,7 +3,7 @@ import { requireEnv } from '../config/env.js';
 import { emitEvent } from '../services/socket.service.js';
 import { sendServerError } from '../utils/errors.js';
 import { normalizeRoomCode } from './rooms.controller.js';
-import { isTutorOrStaff, isStaff } from '../middlewares/auth.js';
+import { isTutorOrStaff, isStaff, getUserRoles } from '../middlewares/auth.js';
 import { hasSafeKeys } from '../utils/validate.js';
 import { audit } from '../services/audit.service.js';
 
@@ -162,6 +162,32 @@ const validateSessionFields = (s, { requireAll = false } = {}) => {
   return null;
 };
 
+// Cantidad de ítems de cada encuesta; debe coincidir con getSurveyKind y las preguntas de src/data.ts
+const SURVEY_ITEMS = { tutoria: 6, taller: 6, habitos: 12 };
+const getSurveyKind = (s) => {
+  if (s.program && s.program !== 'tutorias' && s.type !== 'psico_asesoria_individual') return 'taller';
+  if (s.program === 'tutorias' && s.type === 'tutoria_general') return 'tutoria';
+  return 'habitos';
+};
+
+// Todos los ítems de la encuesta de esa sesión respondidos, y ninguno ajeno
+const hasAllAnswers = (answers, session) => {
+  const total = SURVEY_ITEMS[getSurveyKind(session)];
+  const keys = Object.keys(answers || {});
+  return keys.length === total && keys.every(k => /^[1-9]\d*$/.test(k) && Number(k) <= total);
+};
+
+// Un tutor gestiona sus sesiones y las de los tutores que supervisa; coordinación, todas
+const canManageSession = (req, session) => isStaff(req) || session.tutorId === req.user.id
+  || (Array.isArray(req.user.assignedTutorIds) && req.user.assignedTutorIds.includes(session.tutorId));
+
+// true si todos los ids son cuentas con rol de alumno
+const areStudents = async (db, ids) => {
+  if (!ids.every(i => typeof i === 'string' && i)) return false;
+  const users = await db.collection('users').find({ id: { $in: ids } }, { projection: { id: 1, role: 1, roles: 1 } }).toArray();
+  return ids.every(i => users.some(u => u.id === i && getUserRoles(u).includes('alumno')));
+};
+
 // Encuesta del alumno: notas en 1-5, textos acotados (SE-11)
 const validateRating = (r) => {
   if (!r || typeof r !== 'object' || Array.isArray(r)) return 'La encuesta no es válida.';
@@ -232,8 +258,11 @@ export const updateSession = async (req, res) => {
       }
       const ratingError = validateRating(updateData[ownRatingKey]);
       if (ratingError) return res.status(400).json({ error: ratingError });
-      const enrolled = await db.collection('sessions').findOne({ id, studentIds: req.user.id }, { projection: { _id: 1 } });
+      const enrolled = await db.collection('sessions').findOne({ id, studentIds: req.user.id }, { projection: { program: 1, type: 1 } });
       if (!enrolled) return res.status(403).json({ error: 'Solo puedes evaluar sesiones en las que estás inscrito.' });
+      if (!hasAllAnswers(updateData[ownRatingKey].answers, enrolled)) {
+        return res.status(400).json({ error: 'Responde todos los ítems de la encuesta.' });
+      }
       const r = updateData[ownRatingKey];
       const clean = { studentId: req.user.id, studentName: req.user.name, rating: r.rating, comment: r.comment || '', createdAt: new Date().toISOString() };
       for (const k of ['answers', 'surveyKind', 'mostUseful', 'additionalSupport', 'relatorPositive', 'relatorImprove']) if (r[k] !== undefined) clean[k] = r[k];
@@ -246,16 +275,16 @@ export const updateSession = async (req, res) => {
     const fieldError = validateSessionFields(updateData);
     if (fieldError) return res.status(400).json({ error: fieldError });
 
-    // Un tutor solo modifica sus propias sesiones y solo estos campos: asistencia, inscritos, cierre y temario.
+    // Un tutor solo modifica sus propias sesiones y solo estos campos: asistencia, cierre y temario.
+    // Los inscritos no se envían como lista (una lista desactualizada borraba reservas): van por /students.
     // (Coordinación puede editar cualquier campo salvo id.) Evita que un tutor altere sesiones ajenas.
     if (!isStaff(req)) {
       const own = await db.collection('sessions').findOne({ id }, { projection: { tutorId: 1 } });
       if (!own) return res.status(404).json({ error: 'La sesión no existe.' });
-      const supervises = Array.isArray(req.user.assignedTutorIds) && req.user.assignedTutorIds.includes(own.tutorId);
-      if (own.tutorId !== req.user.id && !supervises) {
+      if (!canManageSession(req, own)) {
         return res.status(403).json({ error: 'Solo puedes modificar tus propias sesiones o las de los tutores que supervisas.' });
       }
-      const TUTOR_FIELDS = /^(attendance(\..+)?|studentIds|isCompleted|syllabus)$/;
+      const TUTOR_FIELDS = /^(attendance(\..+)?|isCompleted|syllabus)$/;
       if (!Object.keys(updateData).every(k => TUTOR_FIELDS.test(k))) {
         return res.status(403).json({ error: 'No tienes permisos para modificar esos campos de la sesión.' });
       }
@@ -271,6 +300,16 @@ export const updateSession = async (req, res) => {
       }
     }
 
+    // Solo se pueden sumar a la lista cuentas de alumnos que existan
+    if (updateData.studentIds !== undefined) {
+      if (!Array.isArray(updateData.studentIds)) return res.status(400).json({ error: 'La lista de inscritos no es válida.' });
+      const current = await db.collection('sessions').findOne({ id }, { projection: { studentIds: 1 } });
+      const added = updateData.studentIds.filter(s => !(current?.studentIds || []).includes(s));
+      if (added.length && !(await areStudents(db, added))) {
+        return res.status(400).json({ error: 'Alguno de los estudiantes no existe.' });
+      }
+    }
+
     await db.collection('sessions').updateOne({ id }, { $set: updateData });
     await audit(req, 'session.update', { sessionId: id }, { fields: Object.keys(updateData).slice(0, 20) });
     
@@ -281,6 +320,57 @@ export const updateSession = async (req, res) => {
     emitEvent('sessions:changed', { action: 'update', sessionId: id, session: updatedFullSession || updateData });
     
     res.json({ success: true, updated: updateData });
+  } catch (err) {
+    sendServerError(res, err);
+  }
+};
+
+// POST /api/sessions/:id/students { studentId, status } — el tutor o coordinación agrega a quien llegó sin
+// inscribirse. Escritura atómica: no toca a los demás inscritos. No exige cupo (la persona ya está en la sala).
+export const addStudentToSession = async (req, res) => {
+  const db = req.db;
+  try {
+    const { id } = req.params;
+    const studentId = req.body?.studentId;
+    const status = req.body?.status ?? 'pendiente';
+    if (!['presente', 'ausente', 'pendiente'].includes(status) || typeof studentId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(studentId)) {
+      return res.status(400).json({ error: 'Los datos del estudiante no son válidos.' });
+    }
+    const session = await db.collection('sessions').findOne({ id });
+    if (!session) return res.status(404).json({ error: 'La sesión no existe.' });
+    if (!canManageSession(req, session)) return res.status(403).json({ error: 'Solo puedes modificar tus propias sesiones o las de los tutores que supervisas.' });
+    if (!(await areStudents(db, [studentId]))) return res.status(404).json({ error: 'El estudiante no existe.' });
+
+    const added = await db.collection('sessions').updateOne(
+      { id, studentIds: { $ne: studentId } },
+      { $push: { studentIds: studentId }, $set: { [`attendance.${studentId}`]: status } }
+    );
+    const updated = await db.collection('sessions').findOne({ id });
+    if (added.modifiedCount) {
+      await audit(req, 'session.add_student', { sessionId: id, userId: studentId });
+      await releaseOfferGroup(db, updated);
+      emitEvent('sessions:changed', { action: 'update', sessionId: id, session: updated });
+    }
+    res.json({ success: true, alreadyEnrolled: !added.modifiedCount, session: updated });
+  } catch (err) {
+    sendServerError(res, err);
+  }
+};
+
+// DELETE /api/sessions/:id/students/:studentId — quita de la lista solo a ese estudiante
+export const removeStudentFromSession = async (req, res) => {
+  const db = req.db;
+  try {
+    const { id, studentId } = req.params;
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(studentId)) return res.status(400).json({ error: 'Los datos del estudiante no son válidos.' });
+    const session = await db.collection('sessions').findOne({ id }, { projection: { tutorId: 1 } });
+    if (!session) return res.status(404).json({ error: 'La sesión no existe.' });
+    if (!canManageSession(req, session)) return res.status(403).json({ error: 'Solo puedes modificar tus propias sesiones o las de los tutores que supervisas.' });
+    await db.collection('sessions').updateOne({ id }, { $pull: { studentIds: studentId }, $unset: { [`attendance.${studentId}`]: '' } });
+    const updated = await db.collection('sessions').findOne({ id });
+    await audit(req, 'session.remove_student', { sessionId: id, userId: studentId });
+    emitEvent('sessions:changed', { action: 'update', sessionId: id, session: updated });
+    res.json({ success: true, session: updated });
   } catch (err) {
     sendServerError(res, err);
   }

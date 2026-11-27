@@ -217,14 +217,15 @@ export const TutorTutorialModal: React.FC<TutorTutorialModalProps> = ({
     }
   }, [isOpen]);
 
-  // Al cambiar de paso, abrir la pestaña que ese paso explica
+  // Al cambiar de paso, abrir la pestaña que ese paso explica.
+  // onNavigateTab llega como función nueva en cada dibujado del panel: va en una ref y no en las dependencias,
+  // porque si el efecto dependiera de ella se repetiría sin fin (en el tutor, recargando todos los datos).
+  const navigateRef = useRef(onNavigateTab);
+  navigateRef.current = onNavigateTab;
+  const stepTab = steps[currentStep]?.tab;
   useEffect(() => {
-    if (!isOpen) return;
-    const stepObj = steps[currentStep];
-    if (stepObj?.tab && onNavigateTab) {
-      onNavigateTab(stepObj.tab);
-    }
-  }, [currentStep, isOpen, onNavigateTab, steps]);
+    if (isOpen && stepTab) navigateRef.current?.(stepTab);
+  }, [currentStep, isOpen, stepTab]);
 
   // Teclado
   useEffect(() => {

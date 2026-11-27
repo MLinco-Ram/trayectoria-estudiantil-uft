@@ -132,3 +132,15 @@ export const mailLimiter = rateLimit({
   passOnStoreError: true,
   message: { error: 'Enviaste demasiados mensajes en poco tiempo. Espera unos minutos e intenta de nuevo.' }
 });
+
+// Búsqueda de un estudiante por correo o RUT exacto: por usuario, para que no sirva para averiguar quién está registrado
+export const studentLookupLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: 30,
+  keyGenerator: (req) => `user:${req.user?.id || ipKey(req)}`,
+  standardHeaders: true,
+  legacyHeaders: false,
+  store: new MongoRateLimitStore('student-lookup'),
+  passOnStoreError: true,
+  message: { error: 'Hiciste demasiadas búsquedas. Espera unos minutos e intenta de nuevo.' }
+});

@@ -20,7 +20,7 @@ import {
   X,
   AlertCircle
 } from 'lucide-react';
-import { TIME_SLOTS, programLabel, getCustomPrograms, programColors } from '../../data';
+import { TIME_SLOTS, programLabel, getCustomPrograms, programColors, getTodayDateStr } from '../../data';
 import { sessionsApi } from '../../services/api';
 import { TutorBlocksCalendar } from './tutorAvailability';
 
@@ -74,7 +74,7 @@ export const DocenteCalendarTab: React.FC<DocenteCalendarTabProps> = ({
       const day = String(d.getDate()).padStart(2, '0');
       const dateStr = `${year}-${month}-${day}`;
       
-      const isToday = new Date().toISOString().split('T')[0] === dateStr;
+      const isToday = getTodayDateStr() === dateStr;
 
       days.push({
         name: dayNames[i],
@@ -119,7 +119,7 @@ export const DocenteCalendarTab: React.FC<DocenteCalendarTabProps> = ({
       const m = String(dateObj.getMonth() + 1).padStart(2, '0');
       const dayStr = String(d).padStart(2, '0');
       const dateStr = `${y}-${m}-${dayStr}`;
-      const isToday = new Date().toISOString().split('T')[0] === dateStr;
+      const isToday = getTodayDateStr() === dateStr;
 
       days.push({
         dateStr,

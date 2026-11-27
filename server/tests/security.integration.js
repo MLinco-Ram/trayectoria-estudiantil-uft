@@ -1,4 +1,5 @@
 // Pruebas de seguridad contra el servidor local (http://localhost:3001) y la base configurada en .env.
+// Solo corre contra una base local; contra una remota (Atlas) hay que confirmarlo con TEST_ALLOW_REMOTE=1.
 // Crea cuentas/sesiones de prueba (ids test_fx_*, SIN correo real, así no sale ningún mensaje) y las borra al terminar.
 // Uso: npx tsx server/tests/security.integration.js
 import 'dotenv/config';
@@ -61,11 +62,24 @@ async function loginAs(u, totp) {
   return u.agent.req('POST', '/api/login', { rut: u.rut, password: u.password, ...(totp ? { totp } : {}) });
 }
 
+// Seguro: sin confirmación explícita no se escribe en una base remota
+const DB_URI = process.env.MONGODB_URI || '';
+if (!/^mongodb:\/\/(127\.0\.0\.1|localhost)[:/]/.test(DB_URI) && process.env.TEST_ALLOW_REMOTE !== '1') {
+  console.error('✋ MONGODB_URI no es una base local. Estas pruebas crean y borran datos: usa una base local o define TEST_ALLOW_REMOTE=1.');
+  process.exit(2);
+}
+
+let createdAdminRoot = false;
+
 async function main() {
   const db = await connectDB();
   const health = await fetch(BASE + '/api/me').catch(() => null);
   if (!health) { console.error('El servidor no responde en ' + BASE); process.exit(2); }
 
+  if (!(await db.collection('users').findOne({ id: 'admin_root' }))) {
+    await db.collection('users').insertOne({ id: 'admin_root', name: 'Test admin', role: 'admin', roles: ['admin'], email: `test_fx_${rnd()}@uft.invalid`, password: await bcrypt.hash(PWD(), 4) });
+    createdAdminRoot = true;
+  }
   const alumnoA = await mkUser(db, 'alumno');
   const alumnoB = await mkUser(db, 'alumno');
   const alumnoC = await mkUser(db, 'alumno');
@@ -148,8 +162,21 @@ async function main() {
   ok('tutor: ve solo a los alumnos de su sesión', tutorStudents.map(u => u.id).sort().join() === [alumnoA.id, alumnoC.id].sort().join(), tutorStudents.map(u => u.id).join());
   ok('tutor: no ve al alumno de otro tutor', !tu.some(u => u.id === alumnoB.id));
   ok('tutor: no ve admin', !tu.some(u => u.id === 'admin_root'));
+  const look = (a, identifier) => a.req('POST', '/api/users/lookup', { identifier });
+  const lookRut = validRut();
+  const walkIn = await mkUser(db, 'alumno', { rut: encryptField(lookRut), rutHash: hashRut(lookRut), email: `walkin_${rnd()}@example.invalid` });
+  const byRut = await look(tutorA.agent, lookRut);
+  ok('lookup: tutor encuentra por RUT exacto', byRut.json?.id === walkIn.id, byRut.text);
+  ok('lookup: no devuelve RUT, correo ni contraseña', byRut.json && !byRut.json.rut && !byRut.json.email && !byRut.json.password, byRut.text);
+  ok('lookup: búsqueda parcial se rechaza', (await look(tutorA.agent, 'Test')).status === 400);
+  ok('lookup: alumno no puede buscar → 403', (await look(alumnoA.agent, lookRut)).status === 403);
+  const staffMail = `staff_${rnd()}@example.invalid`;
+  await db.collection('users').updateOne({ id: docente2.id }, { $set: { email: staffMail } });
+  ok('lookup: no revela cuentas que no son de alumno', (await look(tutorA.agent, staffMail)).status === 404);
+  ok('lookup: correo con comodines no coincide', (await look(tutorA.agent, '.*@.*')).status === 404);
   const du = (await docente.agent.req('GET', '/api/users')).json || [];
-  ok('docente: ve a todos con RUT (coordinación)', du.length > 20 && du.some(u => u.rut), `n=${du.length}`);
+  const totalUsers = await db.collection('users').countDocuments();
+  ok('docente: ve a todos con RUT (coordinación)', du.length === totalUsers && du.some(u => u.rut), `n=${du.length} de ${totalUsers}`);
 
   console.log('\n— A-01 Correos —');
   ok('send-email sin sesión → 401', (await anon.req('POST', '/api/send-email', { to: 'a@b.cl', subject: 's', text: 't' })).status === 401);
@@ -308,7 +335,7 @@ async function main() {
   ok('SE-04: editar con fecha inválida → 400', (await docente.agent.req('PUT', `/api/sessions/${sessId}`, { date: '2020-13-45' })).status === 400);
   ok('SE-11: encuesta con nota 99999 → 400', (await alumnoA.agent.req('PUT', `/api/sessions/${sessId}`, { [`ratings.${alumnoA.id}`]: { rating: 99999, comment: 'x' } })).status === 400);
   ok('SE-11: comentario de 300.000 caracteres → 400/413', [400, 413].includes((await alumnoA.agent.req('PUT', `/api/sessions/${sessId}`, { [`ratings.${alumnoA.id}`]: { rating: 4, comment: 'x'.repeat(300000) } })).status));
-  const goodRating = await alumnoA.agent.req('PUT', `/api/sessions/${sessId}`, { [`ratings.${alumnoA.id}`]: { rating: 4.5, comment: 'Muy buena', answers: { 1: 5, 2: 4 }, studentId: 'otro', hack: 'x' } });
+  const goodRating = await alumnoA.agent.req('PUT', `/api/sessions/${sessId}`, { [`ratings.${alumnoA.id}`]: { rating: 4.5, comment: 'Muy buena', answers: Object.fromEntries(Array.from({ length: 12 }, (_, i) => [i + 1, i % 2 ? 4 : 5])), studentId: 'otro', hack: 'x' } });
   const ratedDoc = await db.collection('sessions').findOne({ id: sessId });
   ok('SE-11: encuesta válida se guarda solo con campos permitidos', goodRating.status === 200 && ratedDoc.ratings?.[alumnoA.id]?.rating === 4.5 && ratedDoc.ratings[alumnoA.id].studentId === alumnoA.id && ratedDoc.ratings[alumnoA.id].hack === undefined, goodRating.text);
   const privId = `test_fx_session_${rnd()}`;
@@ -383,6 +410,77 @@ async function main() {
     [sA, sB, sD].forEach(sk => sk?.close());
     await db.collection('notifications').deleteMany({ toEmail: docEmail });
   } catch (e) { ok('prueba de sockets', false, e.message); }
+
+  console.log('\n— Pasar lista: inscritos y asistencia —');
+  const students = [];
+  for (let i = 0; i < 6; i++) { const u = await mkUser(db, 'alumno'); await loginAs(u); students.push(u); }
+  const [st0, st1, ...others] = students;
+  const listId = `test_fx_session_${rnd()}`;
+  await db.collection('sessions').insertOne({ id: listId, title: 'Lista', date: todayCL(), timeSlot: slotAroundNow(60, 60), location: 'TEST', tutorId: tutorA.id, studentIds: [st0.id], attendance: { [st0.id]: 'pendiente' }, maxSpots: 20, program: 'tutorias', type: 'tutoria_general' });
+  const listDoc = () => db.collection('sessions').findOne({ id: listId });
+  const addTo = (agent, id, studentId, status) => agent.req('POST', `/api/sessions/${id}/students`, { studentId, status });
+  await st1.agent.req('POST', `/api/sessions/${listId}/enroll`);
+  await tutorA.agent.req('PUT', `/api/sessions/${listId}`, { studentIds: [st0.id], attendance: { [st0.id]: 'presente' } });
+  ok('una lista desactualizada del tutor no borra una reserva nueva', (await listDoc()).studentIds.includes(st1.id));
+  const together = await Promise.all([addTo(tutorA.agent, listId, others[0].id, 'presente'), ...others.slice(1).map(u => u.agent.req('POST', `/api/sessions/${listId}/enroll`))]);
+  const after = await listDoc();
+  ok('agregar mientras otros reservan no pierde a nadie', together.every(r => r.status === 200) && students.every(u => after.studentIds.includes(u.id)), `${together.map(r => r.status)} inscritos=${after.studentIds.length}`);
+  ok('el alumno agregado por el tutor queda con el estado indicado', after.attendance?.[others[0].id] === 'presente', after.attendance?.[others[0].id]);
+  await addTo(tutorA.agent, listId, others[0].id, 'pendiente');
+  const twice = await listDoc();
+  ok('agregar dos veces no duplica ni cambia la asistencia', twice.studentIds.filter(i => i === others[0].id).length === 1 && twice.attendance[others[0].id] === 'presente');
+  await tutorA.agent.req('PUT', `/api/sessions/${listId}`, { [`attendance.${st0.id}`]: 'ausente' });
+  const marked = await listDoc();
+  ok('marcar a un alumno no pisa la asistencia de otro', marked.attendance[st0.id] === 'ausente' && marked.attendance[others[0].id] === 'presente');
+  const ghost = await addTo(tutorA.agent, listId, 'no_existe_fx', 'presente');
+  ok('agregar un id que no existe se rechaza', ghost.status === 404 && !(await listDoc()).studentIds.includes('no_existe_fx'), `${ghost.status}`);
+  await docente.agent.req('PUT', `/api/sessions/${listId}`, { studentIds: [...marked.studentIds, 'no_existe_fx'] });
+  ok('coordinación tampoco puede guardar un id que no existe', !(await listDoc()).studentIds.includes('no_existe_fx'));
+  ok('no se puede agregar como alumno a quien no lo es', (await addTo(tutorA.agent, listId, docente.id, 'presente')).status === 404);
+  ok('estado de asistencia inventado → 400', (await addTo(tutorA.agent, listId, alumnoB.id, 'hack')).status === 400);
+  ok('tutor ajeno no puede agregar → 403', (await addTo(tutorB.agent, listId, alumnoB.id, 'presente')).status === 403);
+  ok('alumno no puede agregar a otros → 403', (await addTo(st0.agent, listId, alumnoB.id, 'presente')).status === 403);
+  ok('tutor ajeno no puede quitar → 403', (await tutorB.agent.req('DELETE', `/api/sessions/${listId}/students/${st1.id}`)).status === 403);
+  const removed = await tutorA.agent.req('DELETE', `/api/sessions/${listId}/students/${st1.id}`);
+  const rest = await listDoc();
+  ok('quitar saca solo a ese alumno y su asistencia', removed.status === 200 && !rest.studentIds.includes(st1.id) && rest.attendance[st1.id] === undefined && rest.studentIds.length === students.length - 1, `${removed.status} quedan=${rest.studentIds.length}`);
+  const fullId = `test_fx_session_${rnd()}`;
+  await db.collection('sessions').insertOne({ id: fullId, title: 'Llena', date: todayCL(), timeSlot: slotAroundNow(60, 60), location: 'TEST', tutorId: tutorA.id, studentIds: [st0.id, others[0].id], attendance: {}, maxSpots: 2, program: 'tutorias', type: 'tutoria_general' });
+  ok('con la clase llena, un alumno no puede reservar → 409', (await st1.agent.req('POST', `/api/sessions/${fullId}/enroll`)).status === 409);
+  ok('con la clase llena, el tutor sí puede agregar a quien llegó (permitido a propósito)', (await addTo(tutorA.agent, fullId, st1.id, 'presente')).status === 200);
+
+  console.log('\n— Encuestas completas —');
+  const surveyId = async (program, type) => {
+    const id = `test_fx_session_${rnd()}`;
+    await db.collection('sessions').insertOne({ id, title: 'Encuesta', date: todayCL(), timeSlot: '08:00 - 09:00', location: 'TEST', tutorId: tutorB.id, studentIds: [st0.id], attendance: { [st0.id]: 'presente' }, maxSpots: 5, program, type });
+    return id;
+  };
+  const answers = (n) => Object.fromEntries(Array.from({ length: n }, (_, i) => [i + 1, 4]));
+  const rate = (id, body) => st0.agent.req('PUT', `/api/sessions/${id}`, { [`ratings.${st0.id}`]: { rating: 4, ...body } });
+  for (const [label, program, type, n] of [['tutoría colectiva', 'tutorias', 'tutoria_general', 6], ['taller', 'psicoeducativo', 'taller_grupal', 6], ['tutoría personalizada', 'tutorias', 'tutoria_personalizada', 12]]) {
+    const id = await surveyId(program, type);
+    ok(`encuesta de ${label} sin respuestas → 400`, (await rate(id, {})).status === 400);
+    ok(`encuesta de ${label} incompleta (${n - 1} de ${n}) → 400`, (await rate(id, { answers: answers(n - 1) })).status === 400);
+    ok(`encuesta de ${label} con ítems que no son los suyos → 400`, (await rate(id, { answers: Object.fromEntries(Array.from({ length: n }, (_, i) => [i + 50, 4])) })).status === 400);
+    const full = await rate(id, { answers: answers(n) });
+    ok(`encuesta de ${label} completa (${n}) → 200`, full.status === 200, full.text);
+  }
+
+  console.log('\n— Búsqueda de estudiantes: límite —');
+  const searcher = await mkUser(db, 'tutor'); await loginAs(searcher);
+  const searches = [];
+  for (let i = 0; i < 31; i++) searches.push((await searcher.agent.req('POST', '/api/users/lookup', { identifier: `nadie_${i}@uft.invalid` })).status);
+  ok('las primeras 30 búsquedas responden', searches.slice(0, 30).every(c => c === 404), searches.join());
+  ok('la búsqueda 31 en 10 minutos → 429', searches[30] === 429, String(searches[30]));
+  await db.collection('rate_limits').deleteMany({ _id: `student-lookup:user:${searcher.id}` });
+
+  console.log('\n— Tutor de tutores —');
+  const lead = await mkUser(db, 'tutor', { tutorType: 'tutor_de_tutores', assignedTutorIds: [tutorA.id] }); await loginAs(lead);
+  const leadUsers = (await lead.agent.req('GET', '/api/users')).json || [];
+  ok('tutor de tutores: no recibe alumnos de un tutor que no supervisa', !leadUsers.some(u => u.id === alumnoB.id));
+  ok('tutor de tutores: no recibe RUT ajenos', leadUsers.every(u => u.id === lead.id || !u.rut));
+  ok('tutor de tutores: pasa lista en una clase de su tutor a cargo', (await lead.agent.req('PUT', `/api/sessions/${listId}`, { [`attendance.${st0.id}`]: 'presente' })).status === 200);
+  ok('tutor de tutores: no modifica clases de otro tutor → 403', (await lead.agent.req('PUT', `/api/sessions/${sess2Id}`, { syllabus: 'x' })).status === 403);
 
   console.log('\n— Administración y robustez —');
   const adminT = await mkUser(db, 'admin'); await loginAs(adminT);
@@ -474,6 +572,7 @@ try {
 } finally {
   try {
     const db = await connectDB();
+    if (createdAdminRoot) await db.collection('users').deleteOne({ id: 'admin_root' });
     const r1 = await db.collection('users').deleteMany({ $or: [{ id: { $in: accounts } }, { id: /^test_fx_/ }, { name: 'Test creado' }] });
     const r2 = await db.collection('sessions').deleteMany({ $or: [{ id: /^test_fx_/ }, { title: 'Sesión creada', location: 'TEST' }] });
     const r3 = await db.collection('password_resets').deleteMany({ userId: /^test_fx_/ });

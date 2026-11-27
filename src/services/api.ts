@@ -76,6 +76,16 @@ export const usersApi = {
     return handleResponse<User[]>(res);
   },
 
+  // Busca un estudiante por correo o RUT completo (para agregar a quien llega sin inscribirse)
+  lookupStudent: async (identifier: string) => {
+    const res = await fetch('/api/users/lookup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier }),
+    });
+    return handleResponse<User>(res);
+  },
+
   sendInitialPassword: async (id: string) => {
     const res = await fetch(`/api/users/${encodeURIComponent(id)}/send-initial-password`, { method: 'POST' });
     return handleResponse<{ success: boolean; message: string }>(res);
@@ -121,6 +131,31 @@ export const sessionsApi = {
       body: JSON.stringify(session),
     });
     return handleResponse<Session>(res);
+  },
+
+  // Pasar lista: cada cambio toca solo a un estudiante, así no pisa reservas ni asistencias de otros
+  markAttendance: async (id: string, marks: Record<string, 'presente' | 'ausente' | 'pendiente'>, extra: Partial<Session> = {}) => {
+    const body = { ...extra, ...Object.fromEntries(Object.entries(marks).map(([studentId, status]) => [`attendance.${studentId}`, status])) };
+    const res = await fetch(`/api/sessions/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return handleResponse<{ success: boolean }>(res);
+  },
+
+  addStudent: async (id: string, studentId: string, status: 'presente' | 'ausente' | 'pendiente') => {
+    const res = await fetch(`/api/sessions/${id}/students`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ studentId, status }),
+    });
+    return handleResponse<{ success: boolean; session: Session }>(res);
+  },
+
+  removeStudent: async (id: string, studentId: string) => {
+    const res = await fetch(`/api/sessions/${id}/students/${encodeURIComponent(studentId)}`, { method: 'DELETE' });
+    return handleResponse<{ success: boolean; session: Session }>(res);
   },
 
   updateSession: async (id: string, data: Partial<Session>) => {

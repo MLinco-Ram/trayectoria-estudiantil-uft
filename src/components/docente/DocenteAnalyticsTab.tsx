@@ -31,7 +31,7 @@ import {
   CalendarCheck
 } from 'lucide-react';
 import type ExcelJS from 'exceljs';
-import { TIME_SLOTS, programLabel } from '../../data';
+import { TIME_SLOTS, programLabel, isSessionDone } from '../../data';
 
 type TimeRangeFilter = 'dia' | 'semana' | 'mes' | 'trimestre' | 'semestre' | 'anio' | 'todo';
 
@@ -133,7 +133,7 @@ export const DocenteAnalyticsTab: React.FC<DocenteAnalyticsTabProps> = ({
   // CÁLCULOS KPI GLOBALES
   // ==========================================
   const totalSessions = filteredSessions.length;
-  const completedSessions = filteredSessions.filter(s => s.isCompleted).length;
+  const completedSessions = filteredSessions.filter(isSessionDone).length;
 
   let totalInscriptions = 0;
   let totalPresentes = 0;
@@ -410,12 +410,12 @@ export const DocenteAnalyticsTab: React.FC<DocenteAnalyticsTabProps> = ({
         tutArr[m].agendadas++;
         tutArr[m].inscritos += stIds.length;
         tutArr[m].presentes += pres;
-        if (sess.isCompleted) tutArr[m].completadas++;
+        if (isSessionDone(sess)) tutArr[m].completadas++;
       } else if (sess.program === 'psicoeducativo') {
         talArr[m].agendadas++;
         talArr[m].inscritos += stIds.length;
         talArr[m].presentes += pres;
-        if (sess.isCompleted) talArr[m].completadas++;
+        if (isSessionDone(sess)) talArr[m].completadas++;
       }
     });
 
@@ -687,7 +687,7 @@ export const DocenteAnalyticsTab: React.FC<DocenteAnalyticsTabProps> = ({
             presentes,
             ausentes,
             `${pct}%`,
-            s.isCompleted ? 'Completada' : 'Programada'
+            isSessionDone(s) ? 'Completada' : 'Programada'
           ];
         });
 

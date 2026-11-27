@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { StudentPicker } from '../common/StudentPicker';
 import { getTodayDateStr, getRelativeDateStr, triggerNotification, canTakeAttendance, programLabel } from '../../data';
-import { sessionsApi } from '../../services/api';
+import { sessionsApi, usersApi } from '../../services/api';
 
 interface TutorAttendanceTabProps {
   user: User;
@@ -59,10 +59,37 @@ export const TutorAttendanceTab: React.FC<TutorAttendanceTabProps> = ({
   const [studentSearchQuery, setStudentSearchQuery] = useState<string>('');
   const [initialStatusToAdd, setInitialStatusToAdd] = useState<'presente' | 'pendiente'>('presente');
 
-  // Lista general de estudiantes registrados en el sistema
+  // Estudiantes encontrados por correo o RUT exacto (no vienen en la nómina que recibe el tutor)
+  const [lookedUpStudents, setLookedUpStudents] = useState<User[]>([]);
+  const [lookupMessage, setLookupMessage] = useState<string | null>(null);
+  const [isLookingUp, setIsLookingUp] = useState(false);
+
+  // Estudiantes que se pueden elegir: los de la nómina del tutor y los encontrados
   const allStudents = useMemo(() => {
-    return allUsers.filter(u => u && (u.role === 'alumno' || (Array.isArray(u.roles) && u.roles.includes('alumno'))));
-  }, [allUsers]);
+    const known = allUsers.filter(u => u && (u.role === 'alumno' || (Array.isArray(u.roles) && u.roles.includes('alumno'))));
+    const knownIds = new Set(known.map(u => u.id));
+    return [...known, ...lookedUpStudents.filter(u => !knownIds.has(u.id))];
+  }, [allUsers, lookedUpStudents]);
+
+  const handleLookupStudent = async (sessionId: string) => {
+    setIsLookingUp(true);
+    setLookupMessage(null);
+    try {
+      const found = await usersApi.lookupStudent(studentSearchQuery.trim());
+      if (sessions.find(s => s.id === sessionId)?.studentIds?.includes(found.id)) {
+        setLookupMessage(`${found.name} ya está en la lista de esta sesión.`);
+        return;
+      }
+      const known = allStudents.find(s => s.id === found.id);
+      if (!known) setLookedUpStudents(prev => [...prev, found]);
+      setSelectedStudentToAdd(found.id);
+      setStudentSearchQuery((known || found).name);
+    } catch (err: any) {
+      setLookupMessage(err?.message || 'No se pudo buscar al estudiante. Intenta nuevamente.');
+    } finally {
+      setIsLookingUp(false);
+    }
+  };
 
   // Sesiones filtradas según el rol y filtros seleccionados
   const filteredSessions = useMemo(() => {
@@ -128,7 +155,7 @@ export const TutorAttendanceTab: React.FC<TutorAttendanceTabProps> = ({
     setSessions(updatedSessions);
 
     try {
-      await sessionsApi.updateSession(sessionId, { attendance: newAttendance });
+      await sessionsApi.markAttendance(sessionId, { [studentId]: newStatus });
 
       const student = allUsers.find(u => u.id === studentId);
       if (student && student.email) {
@@ -137,7 +164,7 @@ export const TutorAttendanceTab: React.FC<TutorAttendanceTabProps> = ({
             student.email,
             student.name,
             `Encuesta de Satisfacción: "${session.title}"`,
-            `Tu tutoría "${session.title}" del día ${session.date} ha finalizado. Por favor ingresa a la plataforma en tu Historial de Clases para responder la encuesta de satisfacción de 12 preguntas y evaluar tu experiencia.`
+            `Tu tutoría "${session.title}" del día ${session.date} ha finalizado. Por favor ingresa a la plataforma en tu Historial de Clases para responder la encuesta de satisfacción y evaluar tu experiencia.`
           );
         } else if (newStatus === 'ausente') {
           triggerNotification(
@@ -169,7 +196,7 @@ export const TutorAttendanceTab: React.FC<TutorAttendanceTabProps> = ({
     const previous = sessions;
     setSessions(sessions.map(s => s.id === sessionId ? { ...s, attendance: newAttendance, isCompleted: false } : s));
     try {
-      await sessionsApi.updateSession(sessionId, { attendance: newAttendance, isCompleted: false });
+      await sessionsApi.markAttendance(sessionId, newAttendance, { isCompleted: false });
       setAttendanceFeedback('Asistencia reiniciada: todos los estudiantes quedaron en pendiente.');
     } catch (err) {
       console.warn('Error al reiniciar asistencia:', err);
@@ -203,13 +230,10 @@ export const TutorAttendanceTab: React.FC<TutorAttendanceTabProps> = ({
     setSessions(updatedSessions);
 
     try {
-      await sessionsApi.updateSession(sessionId, {
-        studentIds: newStudentIds,
-        attendance: newAttendance,
-        isCompleted: !!session.isCompleted
-      });
+      await sessionsApi.addStudent(sessionId, studentId, newAttendance[studentId]);
 
-      const studentObj = allUsers.find(u => u.id === studentId);
+      const studentObj = allStudents.find(u => u.id === studentId);
+      onReload(); // el servidor ya incluye al estudiante en la nómina del tutor
       setAttendanceFeedback(`¡${studentObj?.name || 'Estudiante'} agregado exitosamente a la lista con estado "${initialStatus}"!`);
       setTimeout(() => setAttendanceFeedback(null), 4000);
       setAddingStudentSessionId(null);
@@ -218,6 +242,7 @@ export const TutorAttendanceTab: React.FC<TutorAttendanceTabProps> = ({
     } catch (err: any) {
       console.warn('Error al agregar estudiante manualmente:', err);
       setAttendanceFeedback('Error al guardar en el servidor.');
+      onReload();
     }
   };
 
@@ -237,14 +262,13 @@ export const TutorAttendanceTab: React.FC<TutorAttendanceTabProps> = ({
     setSessions(updatedSessions);
 
     try {
-      await sessionsApi.updateSession(sessionId, {
-        studentIds: newStudentIds,
-        attendance: newAttendance
-      });
+      await sessionsApi.removeStudent(sessionId, studentId);
       setAttendanceFeedback(`Estudiante ${studentObj?.name || ''} removido de la lista.`);
       setTimeout(() => setAttendanceFeedback(null), 3000);
     } catch (err) {
       console.warn('Error al remover estudiante:', err);
+      setAttendanceFeedback('No se pudo quitar al estudiante en el servidor.');
+      onReload();
     }
   };
 
@@ -512,7 +536,7 @@ export const TutorAttendanceTab: React.FC<TutorAttendanceTabProps> = ({
                           Inscribir Alumno a esta Tutoría
                         </span>
                         <span className="text-[11px] text-slate-500 font-medium">
-                          {allStudents.filter(st => !(sess.studentIds || []).includes(st.id)).length} estudiantes disponibles
+                          {allStudents.filter(st => !(sess.studentIds || []).includes(st.id)).length} estudiantes en tu lista
                         </span>
                       </div>
 
@@ -522,10 +546,27 @@ export const TutorAttendanceTab: React.FC<TutorAttendanceTabProps> = ({
                             students={allStudents}
                             excludeIds={sess.studentIds || []}
                             query={studentSearchQuery}
-                            onQueryChange={setStudentSearchQuery}
+                            onQueryChange={(q) => { setStudentSearchQuery(q); setLookupMessage(null); }}
                             selectedId={selectedStudentToAdd}
                             onSelect={setSelectedStudentToAdd}
                           />
+                          <p className="text-[11px] text-slate-500">
+                            ¿No aparece? Escribe su correo o RUT completo y presiona "Buscar".
+                          </p>
+                          {/^(\S+@\S+\.\S+|[\d.]{7,10}-?[\dkK])$/.test(studentSearchQuery.trim()) && (
+                            <button
+                              type="button"
+                              disabled={isLookingUp}
+                              onClick={() => handleLookupStudent(sess.id)}
+                              className="py-1.5 px-3 bg-[#092c4c] hover:bg-[#153a5c] disabled:opacity-50 text-white text-xs font-bold rounded-lg transition flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Search className="w-3.5 h-3.5" />
+                              <span>{isLookingUp ? 'Buscando...' : 'Buscar'}</span>
+                            </button>
+                          )}
+                          {lookupMessage && (
+                            <p role="alert" className="text-[11px] font-semibold text-amber-700">{lookupMessage}</p>
+                          )}
                         </div>
 
                         <div className="sm:col-span-3">

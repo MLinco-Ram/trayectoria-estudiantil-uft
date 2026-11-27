@@ -269,6 +269,12 @@ export function isSessionPast(session: { date: string; timeSlot?: string; isComp
   }
 }
 
+/** Clase realizada, para métricas: marcada como completada, o ya terminada y con asistencia registrada. */
+export function isSessionDone(session: { date: string; timeSlot?: string; isCompleted?: boolean; attendance?: Record<string, string> }): boolean {
+  if (session.isCompleted) return true;
+  return isSessionPast(session) && Object.values(session.attendance || {}).some(v => v === 'presente' || v === 'ausente');
+}
+
 /**
  * Determina si una sesión sigue activa y vigente (no ha pasado su fecha y no está finalizada/archivada).
  */

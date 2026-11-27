@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronDown, Search } from 'lucide-react';
 import { UFT_CAREERS } from '../../data';
 
@@ -32,11 +33,41 @@ export const CareerSearch: React.FC<CareerSearchProps> = ({ value, onChange, inp
   }, [query]);
   const flat = useMemo(() => groups.flatMap(g => g.careers), [groups]);
 
+  // La lista se dibuja en <body> con posición fija: dentro de la tarjeta del registro (overflow-hidden) quedaba
+  // recortada. Se ubica bajo el campo, o sobre él si abajo no hay espacio, y sigue al campo al desplazar la página.
+  const [listPosition, setListPosition] = useState<React.CSSProperties>({});
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const box = wrapperRef.current?.getBoundingClientRect();
+      if (!box) return;
+      const gap = 4;
+      const margin = 8;
+      const below = window.innerHeight - box.bottom - gap - margin;
+      const above = box.top - gap - margin;
+      const openUp = below < 200 && above > below;
+      setListPosition({
+        left: box.left,
+        width: box.width,
+        maxHeight: Math.max(120, Math.min(256, openUp ? above : below)),
+        ...(openUp ? { bottom: window.innerHeight - box.top + gap } : { top: box.bottom + gap }),
+      });
+    };
+    place();
+    window.addEventListener('scroll', place, true);
+    window.addEventListener('resize', place);
+    return () => {
+      window.removeEventListener('scroll', place, true);
+      window.removeEventListener('resize', place);
+    };
+  }, [open]);
+
   // Cerrar al hacer clic fuera
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
-      if (!wrapperRef.current?.contains(e.target as Node)) setOpen(false);
+      const target = e.target as Node;
+      if (!wrapperRef.current?.contains(target) && !listRef.current?.contains(target)) setOpen(false);
     };
     document.addEventListener('mousedown', onDown);
     return () => document.removeEventListener('mousedown', onDown);
@@ -44,9 +75,16 @@ export const CareerSearch: React.FC<CareerSearchProps> = ({ value, onChange, inp
 
   useEffect(() => setActive(0), [query]);
 
-  // Mantener visible la opción marcada con el teclado
+  // Mantener visible la opción marcada con el teclado. Solo se desplaza la lista: scrollIntoView movía también
+  // la tarjeta y la página. Al pasar el mouse no hace falta (la opción ya está a la vista).
   useEffect(() => {
-    listRef.current?.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView({ block: 'nearest' });
+    const list = listRef.current;
+    const option = list?.querySelector<HTMLElement>(`[data-index="${active}"]`);
+    if (!list || !option) return;
+    const listBox = list.getBoundingClientRect();
+    const optionBox = option.getBoundingClientRect();
+    if (optionBox.top < listBox.top) list.scrollTop -= listBox.top - optionBox.top;
+    else if (optionBox.bottom > listBox.bottom) list.scrollTop += optionBox.bottom - listBox.bottom;
   }, [active, open]);
 
   const choose = (career: string) => {
@@ -93,6 +131,8 @@ export const CareerSearch: React.FC<CareerSearchProps> = ({ value, onChange, inp
           setQuery(e.target.value); setOpen(true);
         }}
         onKeyDown={onKeyDown}
+        // Con Tab se pasa al campo siguiente y la lista se cierra
+        onBlur={() => setOpen(false)}
         className={inputClassName}
       />
       {open ? (
@@ -101,11 +141,14 @@ export const CareerSearch: React.FC<CareerSearchProps> = ({ value, onChange, inp
         <ChevronDown className="w-4 h-4 text-white absolute right-4 top-1/2 -translate-y-1/2 pointer-events-none" />
       )}
 
-      {open && (
+      {open && createPortal(
         <ul
           ref={listRef}
           role="listbox"
-          className="absolute z-30 mt-1 left-0 right-0 max-h-64 overflow-y-auto overscroll-contain rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1 text-xs"
+          style={listPosition}
+          // Evita que arrastrar la barra de desplazamiento quite el foco del campo y cierre la lista
+          onMouseDown={(e) => e.preventDefault()}
+          className="fixed z-[80] overflow-y-auto overscroll-contain rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1 text-xs"
         >
           {groups.length === 0 && (
             <li className="px-4 py-3 text-slate-500 dark:text-slate-400">No hay carreras que coincidan con "{query}".</li>
@@ -140,7 +183,8 @@ export const CareerSearch: React.FC<CareerSearchProps> = ({ value, onChange, inp
               </ul>
             </li>
           ))}
-        </ul>
+        </ul>,
+        document.body
       )}
     </div>
   );

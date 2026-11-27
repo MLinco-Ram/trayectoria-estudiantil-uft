@@ -857,9 +857,11 @@ No se documentan cuentas de prueba ni contraseñas en este archivo. Para pruebas
 | `POST` | `/api/me/tutorials` | Registra un tutorial como visto por el usuario en sesión (`tutorialsSeen`) |
 | `GET` / `PATCH` | `/api/pending-users` | (Admin) Lista pendientes / asigna rol, subroles, carrera a uno o varios (`ids`) |
 | `POST` | `/api/pending-users/import` · `/register` · `/delete` | (Admin) Importa filas del Excel / registra y envía correo / quita de pendientes |
+| `POST` | `/api/users/lookup` | (Tutor y coordinación) Busca un estudiante por correo o RUT **completo** para agregarlo en Pasar lista; devuelve solo id, nombre y carrera; límite 30 cada 10 min y queda en la bitácora |
 | `PUT` / `DELETE` | `/api/users/:id` | Edición y eliminación de usuario en MongoDB Atlas |
 | `GET` / `POST` | `/api/sessions` | Obtención y creación de sesiones académicas |
 | `PUT` / `DELETE` | `/api/sessions/:id` | Actualización de asistencia y temario (alumno: solo su encuesta) / eliminación (admin/docente) |
+| `POST` / `DELETE` | `/api/sessions/:id/students` · `/students/:studentId` | (Tutor de la sesión, quien lo supervisa o coordinación) Agrega o quita **un** estudiante de forma atómica; al agregar no se exige cupo |
 | `POST` / `DELETE` | `/api/sessions/:id/enroll` | Inscribir / cancelar al usuario en sesión (atómico; valida cupo, límite semanal y plazo) |
 | `GET` / `POST` | `/api/student-requests` | Listado y envío de solicitudes de horario flexible |
 | `PUT` | `/api/student-requests/:id` | Actualización de estado de solicitud a resuelta |
@@ -1004,7 +1006,7 @@ Prueba general del Portal Alumno con un curso (13 nov 2026, 24 respuestas, Ing. 
     - Tiene un control de zoom real de la cámara (`applyVideoConstraints({ zoom })`), que aparece solo si el dispositivo lo soporta.
     - Procesa una sola lectura a la vez (`processingRef`, con una pausa de 1,5 s tras un error).
     - Sigue aceptando el formato JSON antiguo.
-  - **Portal Alumno**: botón "Escanear QR" en la barra superior desde `md` (tablet y escritorio).
+  - **Portal Alumno**: el escáner solo aparece en equipos táctiles (`pointer: coarse`): burbuja flotante en celular y botón "Escanear QR" en la barra superior en tablet. En escritorio no se muestra.
   - **Pantalla completa** del proyector: usa la Fullscreen API del navegador (`requestFullscreen`) y muestra solo el QR sobre fondo blanco y una X para cerrar. Esc vuelve al modal normal. En navegadores sin la API (iPhone) se ve igual dentro de la página.
 - **PIN de asistencia (para quien no puede escanear)**: junto al QR (modal y pantalla completa) se muestra un PIN de 6 dígitos. Se deriva del id de la sesión con HMAC (`HMAC_SECRET`), no se guarda en la BD y los alumnos no lo reciben en `/api/sessions`. `GET /api/sessions/:id/attendance-pin` (tutor/staff) lo entrega al proyector. El alumno lo escribe en el campo manual del escáner y va a `POST /api/sessions/attendance-pin { pin }`, que busca entre las sesiones **de hoy en que está inscrito** y sigue el mismo camino que el QR (`registerQRAttendance`). El campo manual sigue aceptando el id de la sesión o el texto del QR.
 - **Riesgo conocido (sin corregir)**: el id de la sesión es visible para los alumnos (lo usan para el ingreso manual), así que alguien podría marcar asistencia sin estar en la sala. Para evitarlo haría falta un código rotativo firmado por el servidor.
@@ -1041,7 +1043,7 @@ Se creó una cuenta de prueba desde el registro. **Hay que borrarla de la base c
 
 ### Cambios posteriores (13 nov 2026)
 - **Colores por programa** (`PROGRAM_COLORS` / `programColors()` en `src/data.ts`), iguales en todos los portales: Tutorías azul, Psicoeducativo verde (teal), Comunidad morado (antes rojo, parecía un error) y programas del Diccionario ámbar. Los usan el portal Alumno, el calendario del Docente (antes todo lo que no era tutoría salía morado) y las tarjetas del Tutor.
-- **Barras del alumno en celular**: la barra inferior tiene Tutorías, Talleres, Comunidad, Reservas, Historial y Avisos (Inconvenientes). En la barra superior esas pestañas se ocultan bajo `md` (solo quedan los programas del Diccionario) y el QR es una burbuja flotante bajo el perfil (`#alumno-mobile-qr-section`, dentro del header sticky, solo en celular); desde `md` sigue el botón "Escanear QR" del header. Ya no hay botón QR central abajo.
+- **Barras del alumno en celular**: la barra inferior tiene Tutorías, Talleres, Comunidad, Reservas, Historial y Avisos (Inconvenientes). En la barra superior esas pestañas se ocultan bajo `md` (solo quedan los programas del Diccionario) y el QR es una burbuja flotante bajo el perfil (`#alumno-mobile-qr-section`, dentro del header sticky, solo en celular); en tablet está el botón "Escanear QR" del header y en escritorio no aparece. Ya no hay botón QR central abajo.
 - **Letra más grande**: el formulario de registro (etiquetas y campos de `text-xs` a `text-sm`) y las tarjetas de "Mis Reservas" (título `text-sm sm:text-base`, detalles `text-xs`).
 - **Calendario del mes** (`src/components/alumno/MonthCalendar.tsx`): en Tutorías/Talleres/Comunidad el selector nativo `type="date"` se reemplazó por el botón "Ver calendario del mes", que despliega una grilla mensual (lunes primero) con la cantidad de sesiones disponibles por día, un punto verde en días con reserva propia, hoy marcado y "Volver a hoy". Reemplaza también los chips de "Otras fechas con sesiones". La tira de 5 días se mantiene.
 - **Burbuja de accesibilidad** (`src/components/common/AccessibilityWidget.tsx`, montada en `App.tsx`, presente en todas las páginas): botón flotante abajo a la derecha (sobre la barra inferior en alumno/tutor en celular) con tamaño de texto (100/115/130/150 %), alto contraste, resaltar enlaces y botones, fuente legible, espaciado de texto y detener animaciones. Se guarda en `localStorage` (`uft-a11y`) por navegador y se aplica con clases `a11y-*` y `--a11y-scale` en `<html>`; los estilos están al final de `index.css`. El tamaño escala la base rem y, por selectores de atributo, los tamaños fijos `text-[Npx]`. El alto contraste redefine las variables `--color-slate-*` de Tailwind.
@@ -1087,7 +1089,7 @@ Nota: Viviana Carrasco marcó "Muy en desacuerdo" en toda la pregunta 5 pese a l
 
 ## 13. Auditoría de seguridad (20 nov 2026) — Fases 1, 2 y 3 aplicadas
 
-Fuente: `Informe_Auditoria_Seguridad_UFT.pdf` (v1.0.9). Pruebas: `npx tsx server/tests/security.integration.js` (105 comprobaciones contra el servidor local; crea cuentas `test_fx_*` sin correo y las borra al terminar). Carga: `load/k6-inscripcion.js` (solo contra una copia de la base).
+Fuente: `Informe_Auditoria_Seguridad_UFT.pdf` (v1.0.9). Pruebas: `npx tsx server/tests/security.integration.js` (210 comprobaciones desde el 26 nov, contra el servidor y una base **locales**; contra una base remota exige `TEST_ALLOW_REMOTE=1`; crea cuentas `test_fx_*` sin correo y las borra al terminar). Carga: `load/k6-inscripcion.js` (solo contra una copia de la base).
 
 **Fase 1**
 - **C-01**: `verifyResetToken`/`resetPassword` exigen un token hexadecimal de 64 caracteres (`RESET_TOKEN_FORMAT`); objetos tipo `{"$ne":null}` → 400.
@@ -1125,7 +1127,7 @@ Fuente: `Informe_Auditoria_Seguridad_UFT.pdf` (v1.0.9). Pruebas: `npx tsx server
 
 ## 14. Informe de pruebas por módulo (20 nov 2026) — correcciones
 
-Fuente: `Informe_Pruebas_por_Modulo_UFT.pdf` (102 simulaciones sobre la v1.0.9). La mayoría de las críticas y altas ya estaban cubiertas por la sección 13; esto agrega lo que faltaba. `npx tsx server/tests/security.integration.js` ahora hace **171 comprobaciones** (incluye sockets reales y carreras concurrentes).
+Fuente: `Informe_Pruebas_por_Modulo_UFT.pdf` (102 simulaciones sobre la v1.0.9). La mayoría de las críticas y altas ya estaban cubiertas por la sección 13; esto agrega lo que faltaba. `npx tsx server/tests/security.integration.js` hacía 171 comprobaciones al 20 nov (210 desde el 26 nov; incluye sockets reales y carreras concurrentes).
 
 - **Registro y usuarios** (`utils/rut.js`): RUT con dígito verificador (módulo 11) y solo `\d{8}[\dK]` (RG-05/06); nombres de 1 a 100 caracteres sin `<` ni `>` (RG-07/08); tipos validados al editar (US-08); la contraseña de otra persona solo la fija un admin, coordinación usa "enviar contraseña temporal" (US-07). **Índice único `rutHash_unique`** (RG-11, 6 altas simultáneas con el mismo RUT → 1 cuenta). Borrar un usuario también elimina sus solicitudes, disponibilidad, notificaciones y enlaces de recuperación.
 - **Contraseñas** (`password.service.js` + `src/utils/passwordPolicy.ts`): rechaza repeticiones y secuencias (`aaaaaaaa1`, `abababab1`, `abcdefgh1`) (AU-13). El login ejecuta siempre bcrypt (hash ficticio si la cuenta no existe) para igualar tiempos (AU-04) y no revienta con tipos raros (AU-07). Al cambiar o restablecer la contraseña se avisa por correo a la cuenta.
@@ -1138,4 +1140,17 @@ Fuente: `Informe_Pruebas_por_Modulo_UFT.pdf` (102 simulaciones sobre la v1.0.9).
 
 **Pendiente de este informe**: paginación de `GET /api/users` para coordinación (LO-03; descifra todos los RUT en cada carga), confirmación del correo al registrarse (descartada antes), estados de solicitud pendiente→aprobada/rechazada, aviso por inicio de sesión desde un equipo nuevo, MFA obligatorio, tiempo real en Vercel y cron frecuente para la cola.
 
-**Archivos nuevos de las secciones 13 y 14** (backend en `server/`): `services/audit.service.js` (bitácora), `services/emailQueue.service.js` (cola de correos), `services/totp.service.js`, `controllers/mfa.controller.js`, `utils/validate.js` (validación de entradas), `utils/rut.js` (RUT y nombres), `tests/security.integration.js` (171 pruebas contra el servidor local; ver su cabecera). Frontend: `src/components/common/MfaSetup.tsx`. Otros: `load/k6-inscripcion.js` (carga, solo contra una copia de la base).
+**Archivos nuevos de las secciones 13 y 14** (backend en `server/`): `services/audit.service.js` (bitácora), `services/emailQueue.service.js` (cola de correos), `services/totp.service.js`, `controllers/mfa.controller.js`, `utils/validate.js` (validación de entradas), `utils/rut.js` (RUT y nombres), `tests/security.integration.js` (210 pruebas contra el servidor local; ver su cabecera). Frontend: `src/components/common/MfaSetup.tsx`. Otros: `load/k6-inscripcion.js` (carga, solo contra una copia de la base).
+
+## 15. Revisión con alumnos y tutores simulados (26 nov 2026) — correcciones
+
+- **Encuestas**: ningún ítem viene preseleccionado y no se envía si falta alguno. Las encuestas guardadas antes con las notas en 5 no se modificaron. Los textos muestran la cantidad real de preguntas.
+- **Métricas**: "completadas" usa `isSessionDone` (`src/data.ts`): `isCompleted`, o clase terminada con asistencia registrada (por el cambio TEMPORAL que no cierra la clase).
+- **Tutoriales de tutor y alumno**: `onNavigateTab` va en una ref; como dependencia del efecto provocaba un bucle de recargas en el primer ingreso (429).
+- **Pasar lista del tutor**: quien llega sin inscribirse se busca por correo o RUT completo (`POST /api/users/lookup`), sin exponer la nómina (C-03 se mantiene).
+- **Fechas**: "hoy" en Revisión de Cumplimiento y calendario del docente usa la fecha local (`getTodayDateStr`), no UTC.
+- **Pendiente**: el tutor de tutores no recibe los datos de los alumnos de sus tutores a cargo (`getUsers` solo incluye los de sus propias sesiones).
+- **Inscritos desde Pasar lista**: el tutor ya no puede enviar `studentIds` por `PUT` (una lista desactualizada borraba reservas). Tutor y docente usan `POST`/`DELETE /api/sessions/:id/students` y marcan `attendance.<id>` de a uno. El servidor rechaza ids que no sean de alumnos. Una app antigua en caché debe recargarse.
+- **Encuestas en el servidor**: exige exactamente los ítems de la encuesta de esa sesión (6, 6 o 12; `SURVEY_ITEMS` en `sessions.controller.js` debe coincidir con `src/data.ts`).
+- **Buscador de carrera**: la lista se dibuja en `<body>` (posición fija) y solo ella se desplaza.
+

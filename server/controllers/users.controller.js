@@ -1,7 +1,7 @@
 import bcrypt from 'bcrypt';
 import crypto from 'crypto';
 import { isPasswordChangeRequired } from '../config/features.js';
-import { encryptField, decryptField, hashRut, sanitizeUserOutput } from '../services/crypto.service.js';
+import { encryptField, decryptField, hashRut, normalizeRut, sanitizeUserOutput } from '../services/crypto.service.js';
 import { emitEvent } from '../services/socket.service.js';
 import { setSessionCookie } from '../services/session.service.js';
 import { getUserRoles, isStaff } from '../middlewares/auth.js';
@@ -125,6 +125,29 @@ export function findUserByEmail(db, email) {
   const escaped = String(email || '').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return db.collection('users').findOne({ email: { $regex: new RegExp(`^${escaped}$`, 'i') } });
 }
+
+// Búsqueda para agregar a quien llega sin inscribirse (Pasar lista). El tutor solo recibe a los alumnos de sus
+// sesiones (C-03), así que aquí se pide el correo o el RUT COMPLETO de la persona: no hay búsqueda parcial ni
+// listados, y solo se devuelve lo necesario para agregarla (sin RUT ni correo). Va por POST para que el dato
+// no quede en la URL.
+export const lookupStudent = async (req, res) => {
+  try {
+    const identifier = typeof req.body?.identifier === 'string' ? req.body.identifier.trim() : '';
+    const isEmail = identifier.includes('@');
+    if (!identifier || identifier.length > 254 || (!isEmail && !isValidRut(identifier))) {
+      return res.status(400).json({ error: 'Ingresa el correo completo o el RUT completo del estudiante.' });
+    }
+    const user = isEmail
+      ? await findUserByEmail(req.db, identifier)
+      : await req.db.collection('users').findOne({ rutHash: hashRut(normalizeRut(identifier)) });
+    const found = user && getUserRoles(user).includes('alumno') ? user : null;
+    await audit(req, 'users.lookup', { userId: found?.id || null });
+    if (!found) return res.status(404).json({ error: 'No hay un estudiante registrado con ese dato.' });
+    res.json({ id: found.id, name: found.name, career: found.career || '', role: 'alumno', roles: ['alumno'] });
+  } catch (err) {
+    sendServerError(res, err);
+  }
+};
 
 // Campos que el cliente puede enviar al crear una cuenta
 const CREATABLE_FIELDS = ['name', 'rut', 'email', 'career', 'role', 'roles', 'tutorType', 'tutorTypes', 'assignedTutorIds'];

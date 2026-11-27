@@ -362,7 +362,7 @@ export default function TutorDashboard({ user: propUser, onLogout: propLogout, o
     }
 
     // Si la fecha ya pasó y aún hay alumnos con asistencia pendiente
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = getTodayDateStr();
     if (session.date < todayStr && (registeredCount === 0 || pendingAttendanceCount > 0)) {
       return {
         status: 'inconsistente' as const,
@@ -2196,7 +2196,7 @@ export default function TutorDashboard({ user: propUser, onLogout: propLogout, o
 
                                 const studentReport = reports.find(r => r.sessionId === session.id && r.status === 'pendiente');
                                 const sessionReport = studentReport;
-                                const todayStr = new Date().toISOString().split('T')[0];
+                                const todayStr = getTodayDateStr();
                                 const isPastDate = session.date < todayStr;
                                 const isToday = session.date === todayStr;
 

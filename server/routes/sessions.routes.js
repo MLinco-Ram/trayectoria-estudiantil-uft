@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { getSessions, createSession, updateSession, deleteSession, registerQRAttendance, enrollSession, unenrollSession, getAttendancePin, registerPinAttendance } from '../controllers/sessions.controller.js';
+import { getSessions, createSession, updateSession, deleteSession, registerQRAttendance, enrollSession, unenrollSession, getAttendancePin, registerPinAttendance, addStudentToSession, removeStudentFromSession } from '../controllers/sessions.controller.js';
 import { requireRole } from '../middlewares/auth.js';
 
 const router = Router();
@@ -15,6 +15,8 @@ router.get('/:id/attendance-pin', tutorOrStaff, getAttendancePin);
 router.post('/:id/qr-attendance', registerQRAttendance);
 router.post('/:id/enroll', enrollSession);
 router.delete('/:id/enroll', unenrollSession);
+router.post('/:id/students', tutorOrStaff, addStudentToSession);
+router.delete('/:id/students/:studentId', tutorOrStaff, removeStudentFromSession);
 router.put('/:id', anyRole, updateSession);
 router.delete('/:id', staffOnly, deleteSession);
 

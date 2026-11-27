@@ -137,7 +137,7 @@ export const DocenteAttendanceTab: React.FC<DocenteAttendanceTabProps> = ({
     setSessions(updatedSessions);
 
     try {
-      await sessionsApi.updateSession(sessionId, { attendance: newAttendance });
+      await sessionsApi.markAttendance(sessionId, { [studentId]: status });
 
       // Si se marca ausente, enviar correo de alerta de inasistencia
       if (status === 'ausente') {
@@ -158,7 +158,7 @@ export const DocenteAttendanceTab: React.FC<DocenteAttendanceTabProps> = ({
             student.email,
             student.name,
             `Encuesta de Satisfacción: "${session.title}"`,
-            `Tu tutoría "${session.title}" del día ${session.date} ha finalizado. Por favor ingresa a la plataforma en tu Historial de Clases para responder la encuesta de satisfacción de 12 preguntas y evaluar tu experiencia.`
+            `Tu tutoría "${session.title}" del día ${session.date} ha finalizado. Por favor ingresa a la plataforma en tu Historial de Clases para responder la encuesta de satisfacción y evaluar tu experiencia.`
           );
         }
       }
@@ -182,7 +182,7 @@ export const DocenteAttendanceTab: React.FC<DocenteAttendanceTabProps> = ({
     const previous = sessions;
     setSessions(sessions.map(s => s.id === sessionId ? { ...s, attendance: newAttendance, isCompleted: false } : s));
     try {
-      await sessionsApi.updateSession(sessionId, { attendance: newAttendance, isCompleted: false });
+      await sessionsApi.markAttendance(sessionId, newAttendance, { isCompleted: false });
       setAttendanceFeedback('Asistencia reiniciada: todos los estudiantes quedaron en pendiente.');
     } catch (err) {
       console.warn('Error al reiniciar asistencia:', err);
@@ -217,10 +217,7 @@ export const DocenteAttendanceTab: React.FC<DocenteAttendanceTabProps> = ({
     setSessions(updatedSessions);
 
     try {
-      await sessionsApi.updateSession(sessionId, {
-        studentIds: newStudentIds,
-        attendance: newAttendance
-      });
+      await sessionsApi.addStudent(sessionId, studentId, newAttendance[studentId]);
 
       const studentObj = allUsers.find(u => u.id === studentId);
       const finalStatus = newAttendance[studentId];
@@ -234,6 +231,7 @@ export const DocenteAttendanceTab: React.FC<DocenteAttendanceTabProps> = ({
     } catch (err: any) {
       console.warn('Error al agregar estudiante manualmente:', err);
       setAttendanceFeedback('Error al guardar en el servidor.');
+      onReload();
     }
   };
 
@@ -287,14 +285,13 @@ export const DocenteAttendanceTab: React.FC<DocenteAttendanceTabProps> = ({
     setSessions(updatedSessions);
 
     try {
-      await sessionsApi.updateSession(sessionId, {
-        studentIds: newStudentIds,
-        attendance: newAttendance
-      });
+      await sessionsApi.removeStudent(sessionId, studentId);
       setAttendanceFeedback(`Estudiante ${studentObj?.name || ''} removido de la lista.`);
       setTimeout(() => setAttendanceFeedback(null), 3000);
     } catch (err) {
       console.warn('Error al remover estudiante:', err);
+      setAttendanceFeedback('No se pudo quitar al estudiante en el servidor.');
+      onReload();
     }
   };
 

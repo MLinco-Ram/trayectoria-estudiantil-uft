@@ -43,6 +43,8 @@ export const AlumnoTutorialModal: React.FC<AlumnoTutorialModalProps> = ({
   const wasOpenRef = useRef(false);
 
   const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
+  // La burbuja QR solo existe en celulares (pantalla angosta y táctil)
+  const hasQRBubble = isMobile && window.matchMedia('(pointer: coarse)').matches;
 
   const steps: StepItem[] = useMemo(() => {
     const commonFirstFour: StepItem[] = [
@@ -102,7 +104,7 @@ export const AlumnoTutorialModal: React.FC<AlumnoTutorialModalProps> = ({
     ];
 
     // Paso 5: Diferenciado entre Escritorio y Móvil
-    const stepFive: StepItem = isMobile
+    const stepFive: StepItem = hasQRBubble
       ? {
           id: 'attendance_mobile',
           targetSelector: '#alumno-mobile-qr-section',
@@ -160,7 +162,7 @@ export const AlumnoTutorialModal: React.FC<AlumnoTutorialModalProps> = ({
     ];
 
     return [...commonFirstFour, stepFive, ...commonLastTwo];
-  }, [userName, isMobile]);
+  }, [userName, hasQRBubble]);
 
   const activeStepData = steps[currentStep] || steps[0];
 
@@ -188,14 +190,15 @@ export const AlumnoTutorialModal: React.FC<AlumnoTutorialModalProps> = ({
     }
   }, [isOpen]);
 
-  // Al cambiar de paso, abrir la pestaña que ese paso explica
+  // Al cambiar de paso, abrir la pestaña que ese paso explica.
+  // onNavigateTab llega como función nueva en cada dibujado del panel: va en una ref y no en las dependencias,
+  // porque si el efecto dependiera de ella se repetiría sin fin (en el tutor, recargando todos los datos).
+  const navigateRef = useRef(onNavigateTab);
+  navigateRef.current = onNavigateTab;
+  const stepTab = steps[currentStep]?.tab;
   useEffect(() => {
-    if (!isOpen) return;
-    const stepObj = steps[currentStep];
-    if (stepObj?.tab && onNavigateTab) {
-      onNavigateTab(stepObj.tab);
-    }
-  }, [currentStep, isOpen, onNavigateTab, steps]);
+    if (isOpen && stepTab) navigateRef.current?.(stepTab);
+  }, [currentStep, isOpen, stepTab]);
 
   // Teclado
   useEffect(() => {
